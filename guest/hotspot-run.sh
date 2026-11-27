@@ -15,22 +15,25 @@ SLIRP_NET=10.0.2.0/24   # QEMU user-mode network; 10.0.2.2 = the Mac's localhost
 # ---------- settings (KEY=value lines, values taken literally) ----------
 SSID=MacBook-Hotspot PASSPHRASE= COUNTRY=US BAND=5 CHANNEL=auto WIDTH=auto
 SUBNET=192.168.50 DNS_FALLBACK= UPLINK_BAND= UPLINK_CHANNEL=
+MAC_LINK=no LINK_SUBNET=192.168.77 LINK_MAC=
 while IFS= read -r line || [ -n "$line" ]; do
   case "$line" in '' | '#'*) continue ;; esac
   key="${line%%=*}" val="${line#*=}"
   case "$key" in
-    SSID | PASSPHRASE | COUNTRY | BAND | CHANNEL | WIDTH | SUBNET | DNS_FALLBACK | UPLINK_BAND | UPLINK_CHANNEL)
+    SSID | PASSPHRASE | COUNTRY | BAND | CHANNEL | WIDTH | SUBNET | DNS_FALLBACK | UPLINK_BAND | UPLINK_CHANNEL | \
+      MAC_LINK | LINK_SUBNET | LINK_MAC)
       printf -v "$key" '%s' "$val" ;;
   esac
 done <"$RUN/hotspot.conf"
 GW="$SUBNET.1"
-IF="" DRV=""
+IF="" DRV="" LINKIF=""
 
 log()  { echo "hotspot: $*"; }
 warn() { echo "hotspot: WARNING: $*"; }
 write_state() {  # state [band channel width]
-  printf 'STATE=%s\nIFACE=%s\nDRIVER=%s\nSSID=%s\nBAND=%s\nCHANNEL=%s\nWIDTH=%s\nGATEWAY=%s\n' \
-    "$1" "$IF" "$DRV" "$SSID" "${2-}" "${3-}" "${4-}" "$GW" >"$RUN/state.new" && mv -f "$RUN/state.new" "$RUN/state"
+  printf 'STATE=%s\nIFACE=%s\nDRIVER=%s\nSSID=%s\nBAND=%s\nCHANNEL=%s\nWIDTH=%s\nGATEWAY=%s\nLINK=%s\n' \
+    "$1" "$IF" "$DRV" "$SSID" "${2-}" "${3-}" "${4-}" "$GW" "${LINKIF:+$LINKIF $LINK_SUBNET.100}" \
+    >"$RUN/state.new" && mv -f "$RUN/state.new" "$RUN/state"
 }
 die() { echo "hotspot: ERROR: $*"; write_state error; exit 1; }
 
@@ -63,6 +66,32 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 [ -n "$UPLINK" ] || die "the VM has no uplink (no default route)"
+
+# ---------- 1b. the Mac link: host-only NIC so the Mac can reach hotspot clients ----------
+# The Mac routes SUBNET.0/24 via LINK_SUBNET.100 (this VM). Nothing is NATed on this path, so the
+# robots see the Mac's real link address (LINK_SUBNET.1) and can also open connections to it.
+if [ "$MAC_LINK" = yes ] && [ -n "$LINK_MAC" ]; then
+  for _ in $(seq 1 10); do
+    for d in /sys/class/net/*; do
+      [ "$(cat "$d/address" 2>/dev/null)" = "$LINK_MAC" ] && LINKIF="${d##*/}"
+    done
+    [ -n "$LINKIF" ] && break
+    sleep 1
+  done
+  if [ -n "$LINKIF" ]; then
+    ip link set "$LINKIF" up
+    ip addr flush dev "$LINKIF"
+    ip addr add "$LINK_SUBNET.100/24" dev "$LINKIF" || die "could not assign $LINK_SUBNET.100/24 to $LINKIF"
+    log "Mac link: $LINKIF $LINK_SUBNET.100 (the Mac is $LINK_SUBNET.1)"
+  else
+    warn "MAC_LINK=yes but no NIC with MAC $LINK_MAC - the Mac won't be able to reach clients"
+  fi
+fi
+LINK_RULES=""
+if [ -n "$LINKIF" ]; then
+  LINK_RULES="iifname \"$LINKIF\" oifname \"$IF\" ip saddr $LINK_SUBNET.0/24 ip daddr $SUBNET.0/24 accept
+    iifname \"$IF\" oifname \"$LINKIF\" ip saddr $SUBNET.0/24 ip daddr $LINK_SUBNET.0/24 accept"
+fi
 
 # ---------- 2. regulatory domain + channel ----------
 rfkill unblock wifi 2>/dev/null
@@ -162,6 +191,7 @@ table inet hotspot {
     type filter hook forward priority filter; policy drop;
     ct state established,related accept
     iifname "$IF" ip daddr $SLIRP_NET drop
+    $LINK_RULES
     iifname "$IF" oifname "$UPLINK" ip saddr $SUBNET.0/24 accept
   }
 }

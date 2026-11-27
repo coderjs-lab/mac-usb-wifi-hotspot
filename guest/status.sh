@@ -4,8 +4,9 @@ S=/run/hotspot/state
 if [ ! -r "$S" ]; then echo "Hotspot: starting (service $(systemctl is-active hotspot))"; exit 0; fi
 while IFS= read -r l; do
   k=${l%%=*} v=${l#*=}
-  case $k in STATE | IFACE | DRIVER | SSID | BAND | CHANNEL | WIDTH | GATEWAY) printf -v "$k" '%s' "$v" ;; esac
+  case $k in STATE | IFACE | DRIVER | SSID | BAND | CHANNEL | WIDTH | GATEWAY | LINK) printf -v "$k" '%s' "$v" ;; esac
 done <"$S"
+LINK=${LINK-}
 case $STATE in
   up) echo "Hotspot: ON  \"$SSID\"  ($BAND GHz, channel $CHANNEL, $WIDTH MHz)" ;;
   starting) echo "Hotspot: starting (trying $BAND GHz channel $CHANNEL)"; exit 0 ;;
@@ -13,6 +14,7 @@ case $STATE in
   *) echo "Hotspot: $STATE - see ./hotspot.sh logs"; exit 0 ;;
 esac
 echo "Adapter: $IFACE (Linux driver $DRIVER), gateway $GATEWAY"
+[ -n "$LINK" ] && echo "VM side of the Mac link: $LINK"
 dump=$(iw dev "$IFACE" station dump 2>/dev/null)
 echo "Clients: $(printf '%s\n' "$dump" | grep -c '^Station')"
 printf '%s\n' "$dump" | awk '/^Station/ {m = $2} /^\tsignal:/ {s = $2} /connected time:/ {print m, s, $3}' |

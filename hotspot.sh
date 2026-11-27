@@ -43,8 +43,9 @@ SERIAL_LOG="$VM/serial.log"
 MONITOR="$VM/monitor.sock"
 RUNTIME_CONF="$VM/runtime.conf"
 QEMU_LOG="$VM/qemu.log"
-SSH_PORT=22050          # VM's SSH, forwarded on 127.0.0.1 only
+SSH_PORT=22051          # VM's SSH, forwarded on 127.0.0.1 only
 VM_MAC="52:54:00:68:73:01"
+VM_LINK_MAC="52:54:00:68:73:02"   # 2nd NIC: host-only "Mac link" so the Mac can reach hotspot clients
 
 say()  { printf '%s\n' "$*"; }
 warn() { printf 'warning: %s\n' "$*" >&2; }
@@ -67,11 +68,37 @@ conf_get() {
 
 qemu_bin() { command -v qemu-system-aarch64 || die "QEMU not found - run: $PROG setup"; }
 
+# Is a process alive? Uses ps, not kill -0, because QEMU runs as root when the Mac link is on.
+alive() { [ -n "${1-}" ] && ps -p "$1" >/dev/null 2>&1; }
+
+# Mac link: a host-only network between the Mac and the VM, plus a route on the Mac, so the Mac can
+# reach hotspot clients directly (TCP and UDP). QEMU's vmnet needs root, so `start` asks for sudo.
+mac_link()    { [ "$(conf_get MAC_LINK yes)" = yes ]; }
+link_subnet() { conf_get LINK_SUBNET 192.168.77; }   # Mac = .1, VM = .100
+
+mac_route_add() {
+  local s l
+  s="$(conf_get SUBNET 192.168.50)" l="$(link_subnet)"
+  if ! ifconfig 2>/dev/null | grep -q "inet $l\."; then
+    warn "the Mac has no address on $l.0/24 - the vmnet link didn't come up (see $QEMU_LOG)"
+    return 1
+  fi
+  sudo route -q -n delete -net "$s.0/24" >/dev/null 2>&1 || true
+  sudo route -q -n add -net "$s.0/24" "$l.100" >/dev/null || { warn "could not add the route to $s.0/24"; return 1; }
+}
+
+mac_route_del() {
+  local s l
+  s="$(conf_get SUBNET 192.168.50)" l="$(link_subnet)"
+  route -n get "$s.1" 2>/dev/null | grep -q "gateway: $l.100" || return 0
+  sudo route -q -n delete -net "$s.0/24" >/dev/null 2>&1 || true
+}
+
 vm_pid() {
   local p
   [ -f "$PIDFILE" ] || return 1
   p="$(cat "$PIDFILE" 2>/dev/null || true)"
-  [ -n "$p" ] && kill -0 "$p" 2>/dev/null || return 1
+  alive "$p" || return 1
   case "$(ps -p "$p" -o comm= 2>/dev/null)" in *qemu*) echo "$p" ;; *) return 1 ;; esac
 }
 
@@ -98,7 +125,7 @@ qemu_args() {  # provision | run   -> sets ARGS
   ARGS=("$q" -name hotspot-vm
     -machine virt -accel hvf -cpu host -smp 2 -m "$(conf_get VM_MEMORY_MB 512)"
     -bios "$share/edk2-aarch64-code.fd"
-    -drive "if=virtio,file=$DISK,format=qcow2,discard=unmap"
+    -drive "if=virtio,file=$DISK,format=qcow2,discard=unmap,file.locking=off"
     -netdev "user,id=net0,hostfwd=tcp:127.0.0.1:$SSH_PORT-:22"
     -device "virtio-net-pci,netdev=net0,mac=$VM_MAC"
     -device virtio-rng-pci
@@ -113,20 +140,26 @@ qemu_args() {  # provision | run   -> sets ARGS
       -fw_cfg "name=opt/hotspot/run,file=$GUEST/hotspot-run.sh"
       -fw_cfg "name=opt/hotspot/conf,file=$RUNTIME_CONF"
       -pidfile "$PIDFILE")
+    if mac_link; then  # DHCP pool .2-.99 is unused; the VM takes .100 statically
+      ARGS+=(-netdev "vmnet-host,id=net1,start-address=$(link_subnet).1,end-address=$(link_subnet).99,subnet-mask=255.255.255.0"
+        -device "virtio-net-pci,netdev=net1,mac=$VM_LINK_MAC")
+    fi
   fi
 }
 
 # QEMU's own -daemonize forks after macOS's Objective-C runtime is up, which crashes. Instead,
 # start it in a new session (no controlling terminal: closing the terminal or Ctrl-C won't kill it).
 launch_vm() {
+  local sudo=""
+  mac_link && sudo="sudo -n"   # vmnet needs root; cmd_start cached the credentials with sudo -v
   : >"$QEMU_LOG"
   if [ -x /usr/bin/perl ]; then
-    /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or die "exec failed: $!\n"' "$@" \
+    $sudo /usr/bin/perl -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or die "exec failed: $!\n"' "$@" \
       </dev/null >>"$QEMU_LOG" 2>&1 &
   else
-    "$@" </dev/null >>"$QEMU_LOG" 2>&1 &
+    $sudo "$@" </dev/null >>"$QEMU_LOG" 2>&1 &
   fi
-  LAUNCHED_PID=$!
+  LAUNCHED_PID=$!   # with sudo this is sudo's pid; QEMU's own pid comes from the pidfile
 }
 
 # ---------------------------------------------------------------- setup
@@ -165,6 +198,12 @@ DNS_FALLBACK=1.1.1.1 9.9.9.9
 
 # Stop the Mac from idle-sleeping while the hotspot runs (yes/no). Closing the lid still sleeps.
 KEEP_AWAKE=yes
+
+# Mac link (yes/no): let the Mac itself reach hotspot clients (e.g. a robot at 192.168.50.x), with
+# TCP and UDP. Adds a host-only network (Mac = LINK_SUBNET.1, VM = LINK_SUBNET.100) and a route.
+# Needs sudo at start. With no, clients still get internet, but the Mac can't reach them.
+MAC_LINK=yes
+LINK_SUBNET=192.168.77
 
 # The USB adapter (BrosTrend AC5L = Realtek RTL8811CU) and the VM's memory
 USB_VENDOR_ID=0x0bda
@@ -296,6 +335,7 @@ write_runtime_conf() {  # settings for the VM, plus the Mac's own Wi-Fi channel 
       printf '%s=%s\n' "$k" "$(conf_get "$k")"
     done
     printf 'UPLINK_BAND=%s\nUPLINK_CHANNEL=%s\n' "$ub" "$uc"
+    printf 'MAC_LINK=%s\nLINK_SUBNET=%s\nLINK_MAC=%s\n' "$(conf_get MAC_LINK yes)" "$(link_subnet)" "$VM_LINK_MAC"
   } >"$RUNTIME_CONF")
 }
 
@@ -326,16 +366,30 @@ cmd_start() {
   validate_conf
   adapter_present || warn "the USB adapter isn't plugged in - the VM will pick it up as soon as you plug it in"
   write_runtime_conf
+  if mac_link; then
+    say "Mac link is on (MAC_LINK=yes): QEMU's vmnet network and the route need admin rights, so sudo may ask for your password."
+    sudo -v || die "sudo failed - or set MAC_LINK=no in hotspot.conf to run without the Mac link"
+  fi
   rm -f "$PIDFILE" "$MONITOR"
   qemu_args run
   launch_vm "${ARGS[@]}"
-  pid=$LAUNCHED_PID
-  sleep 2
-  kill -0 "$pid" 2>/dev/null || { cat "$QEMU_LOG" >&2; die "QEMU exited right after starting"; }
-  if [ "$(conf_get KEEP_AWAKE yes)" = yes ]; then nohup caffeinate -i -w "$pid" >/dev/null 2>&1 & fi
+  pid=""
+  for _ in 1 2 3 4 5 6 7 8 9 10; do   # QEMU writes its pidfile as soon as it starts
+    sleep 1
+    pid="$(vm_pid)" && break
+    pid=""
+    alive "$LAUNCHED_PID" || break
+  done
+  [ -n "$pid" ] || { cat "$QEMU_LOG" >&2; die "QEMU exited right after starting"; }
+  if [ "$(conf_get KEEP_AWAKE yes)" = yes ]; then
+    # caffeinate -w can't always watch a root-owned process, so it watches a small user-owned loop instead
+    nohup /bin/bash -c 'while ps -p "$1" >/dev/null 2>&1; do sleep 10; done' _ "$pid" >/dev/null 2>&1 &
+    nohup caffeinate -i -w $! >/dev/null 2>&1 &
+  fi
   say "VM started (pid $pid). Waiting for the hotspot to come up..."
   wait_ssh 120 || { grep -v libusb_kernel_driver_active "$QEMU_LOG" | tail -n 20 >&2; die "the VM didn't answer within 2 minutes - see $SERIAL_LOG"; }
   if wait_hotspot 150; then
+    mac_link && { mac_route_add || warn "the hotspot is up, but the Mac can't reach its clients"; }
     cmd_status
   else
     warn "the hotspot isn't up yet. Latest log lines:"
@@ -351,18 +405,20 @@ cmd_stop() {
   say "Stopping the hotspot VM (pid $pid)..."
   guest 'sudo systemctl poweroff' >/dev/null 2>&1 || true
   end=$((SECONDS + 45)) nudged=""
-  while kill -0 "$pid" 2>/dev/null && [ $SECONDS -lt $end ]; do
+  while alive "$pid" && [ $SECONDS -lt $end ]; do
     if [ -z "$nudged" ] && [ $SECONDS -ge $((end - 30)) ]; then  # still up after 15 s: ACPI power button
-      printf 'system_powerdown\n' | nc -U "$MONITOR" >/dev/null 2>&1 || true
+      { printf 'system_powerdown\n' | nc -U "$MONITOR" || printf 'system_powerdown\n' | sudo nc -U "$MONITOR"; } >/dev/null 2>&1 || true
       nudged=1
     fi
     sleep 1
   done
-  if kill -0 "$pid" 2>/dev/null; then
+  if alive "$pid"; then
     warn "the VM didn't shut down cleanly; stopping QEMU"
-    kill "$pid" 2>/dev/null || true; sleep 2; kill -9 "$pid" 2>/dev/null || true
+    kill "$pid" 2>/dev/null || sudo kill "$pid" 2>/dev/null || true; sleep 2
+    alive "$pid" && { kill -9 "$pid" 2>/dev/null || sudo kill -9 "$pid" 2>/dev/null || true; }
   fi
   rm -f "$PIDFILE"
+  mac_route_del
   say "Hotspot is off."
 }
 
@@ -399,6 +455,15 @@ cmd_status() {
   out="$(guest 'sudo bash -s' <"$GUEST/status.sh" 2>/dev/null)" || { say "Hotspot VM: running (pid $pid), still booting"; return 0; }
   say "$out"
   case "$out" in *"Hotspot: ON"*) say "Password: $(conf_get PASSPHRASE)" ;; esac
+  if mac_link; then
+    local s r
+    s="$(conf_get SUBNET 192.168.50)"
+    r="$(route -n get "$s.1" 2>/dev/null | awk '/gateway:/ {g = $2} /interface:/ {i = $2} END {print g, i}')"
+    case "$r" in
+      "$(link_subnet).100 "*) say "Mac link: ON  the Mac reaches $s.0/24 via $r" ;;
+      *) say "Mac link: route missing - the Mac can't reach clients. Run: $PROG restart" ;;
+    esac
+  fi
 }
 
 cmd_logs() {

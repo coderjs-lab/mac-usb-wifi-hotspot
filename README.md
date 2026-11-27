@@ -57,8 +57,21 @@ without being set up again. Only one person should run the hotspot at a time in 
 | `BAND` / `CHANNEL` / `WIDTH` | `5` or `2.4` / `auto` or a number / `auto`, 20, 40, 80 |
 | `SUBNET` | hotspot network, default `192.168.50` (Mac VM = `.1`) |
 | `KEEP_AWAKE` | stop idle sleep while running |
+| `MAC_LINK` | `yes` (default): the Mac itself can reach hotspot clients by IP, TCP and UDP. Needs sudo at start. `no`: clients get internet only |
+| `LINK_SUBNET` | host-only network between the Mac and the VM, default `192.168.77` (Mac = `.1`, VM = `.100`) |
 
 Run `hotspot restart` after changing anything.
+
+### The Mac link
+
+Without it, hotspot clients are NATed behind the VM: they reach the internet (and the Mac), but the Mac
+can't open a connection to them. With `MAC_LINK=yes`, `hotspot start` gives the VM a second, host-only
+network card (QEMU `vmnet-host`, which is why it needs sudo) and adds a route on the Mac:
+`192.168.50.0/24 -> 192.168.77.100`. The Mac then talks to a device at its `192.168.50.x` address
+directly, and devices see the Mac as `192.168.77.1`. `.local` names (mDNS) don't cross the VM, so use
+IP addresses. `hotspot status` shows whether the route is in place; `hotspot stop` removes it.
+
+ESP32-based devices (for example a Waveshare UGV02 base) are 2.4 GHz only: use `BAND=2.4` for them.
 
 ## Troubleshooting
 
