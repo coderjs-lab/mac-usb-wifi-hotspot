@@ -96,8 +96,10 @@ mac_route_del() {
 
 vm_pid() {
   local p
-  [ -f "$PIDFILE" ] || return 1
-  p="$(cat "$PIDFILE" 2>/dev/null || true)"
+  # QEMU writes its pidfile 0600; when it runs as root (Mac link) we may not be able to read it, so
+  # fall back to sudo (cached credentials only) and then to finding the VM by its name.
+  p="$(cat "$PIDFILE" 2>/dev/null || sudo -n cat "$PIDFILE" 2>/dev/null || true)"
+  [ -n "$p" ] || p="$(pgrep -f -- '-name hotspot-vm' 2>/dev/null | head -n 1 || true)"
   alive "$p" || return 1
   case "$(ps -p "$p" -o comm= 2>/dev/null)" in *qemu*) echo "$p" ;; *) return 1 ;; esac
 }
@@ -376,6 +378,7 @@ cmd_start() {
   pid=""
   for _ in 1 2 3 4 5 6 7 8 9 10; do   # QEMU writes its pidfile as soon as it starts
     sleep 1
+    [ -f "$PIDFILE" ] && [ ! -r "$PIDFILE" ] && sudo -n chmod 644 "$PIDFILE" 2>/dev/null
     pid="$(vm_pid)" && break
     pid=""
     alive "$LAUNCHED_PID" || break
