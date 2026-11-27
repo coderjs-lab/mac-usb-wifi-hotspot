@@ -14,7 +14,7 @@ yourself, the `hotspot` command handles it.
 You need [Homebrew](https://brew.sh) and ~1.5 GB of disk space.
 
 ```bash
-git clone <this repo> ~/tools/mac-hotspot      # put it anywhere (the path can't contain commas)
+git clone https://github.com/coderjs-lab/mac-usb-wifi-hotspot.git ~/tools/mac-hotspot     # put it anywhere (the path can't contain commas)
 cd ~/tools/mac-hotspot
 ./hotspot.sh setup      # installs QEMU, downloads Debian (~430 MB), builds the VM (~5 min)
 ./hotspot.sh install    # adds a `hotspot` command you can run from any folder
