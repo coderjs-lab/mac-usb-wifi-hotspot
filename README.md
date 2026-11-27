@@ -1,9 +1,9 @@
-# Mac USB Wi-Fi hotspot (for Reachy Mini)
+# Mac USB Wi-Fi hotspot
 
 Turns a **BrosTrend AC5L USB Wi-Fi adapter** (Realtek RTL8811CU) into a Wi-Fi hotspot on an
-**Apple Silicon Mac**. The Mac stays on its normal Wi-Fi for internet, and the robot joins the
-hotspot. A Mac has only one Wi-Fi radio, so without the adapter you can't be on the office Wi-Fi and
-host a network for the robot at the same time.
+**Apple Silicon Mac**. The Mac stays on its normal Wi-Fi for internet, and your devices join
+the hotspot. A Mac has only one Wi-Fi radio, so without the adapter you can't be on the office Wi-Fi
+and host a network for other devices at the same time.
 
 macOS has no driver for this adapter, so a small headless Debian VM (QEMU) takes over the USB
 adapter and runs the Linux driver, `hostapd` and `dnsmasq`. You don't have to deal with the VM
@@ -23,13 +23,13 @@ cd ~/tools/mac-hotspot
 `setup` creates `hotspot.conf` with **your own** network name (`MacHotspot-XXXX`) and a random
 password. That file and the `vm/` folder stay on your Mac and are not committed.
 
-## Daily use, from any folder (e.g. the robot project)
+## Daily use, from any folder
 
 Plug in the adapter, then:
 
 ```bash
 hotspot start     # takes ~30-60 s; prints the network name + password
-hotspot status    # shows connected clients (the robot) and their IP addresses
+hotspot status    # shows connected clients and their IP addresses
 hotspot stop
 ```
 
@@ -38,14 +38,14 @@ Other commands: `hotspot restart` (after editing `hotspot.conf`), `hotspot logs 
 The VM keeps running if you close the terminal. While it runs, the Mac won't idle-sleep. Closing
 the lid still puts it to sleep.
 
-## Connecting the Reachy Mini
+## Connecting a device
 
 1. `hotspot start` and note the SSID and password it prints.
-2. Use the Reachy Mini's Wi-Fi setup to join that SSID with that password.
-3. `hotspot status` should then list the robot as a client with an address like `192.168.50.x`.
+2. Join that SSID with that password from the device's Wi-Fi settings.
+3. `hotspot status` should then list the device as a client with an address like `192.168.50.x`.
 
-**Team tip:** the robot remembers the network it was set up with. If everyone puts the **same**
-`SSID` and `PASSPHRASE` in their own `hotspot.conf`, the robot joins whoever's Mac is hosting
+**Team tip:** a device remembers the network it was set up with. If everyone puts the **same**
+`SSID` and `PASSPHRASE` in their own `hotspot.conf`, the device joins whoever's Mac is hosting
 without being set up again. Only one person should run the hotspot at a time in that case.
 
 ## Settings (`hotspot.conf`)
@@ -64,7 +64,7 @@ Run `hotspot restart` after changing anything.
 
 - **"USB adapter isn't plugged in"**: plug it in. The VM picks it up while it's running.
 - **Hotspot doesn't come up**: run `hotspot logs`. Try `BAND=2.4` if 5 GHz channels are restricted.
-- **The robot can't see the network**: some devices only do 2.4 GHz. Set `BAND=2.4`, then `hotspot restart`.
+- **A device can't see the network**: some devices only do 2.4 GHz. Set `BAND=2.4`, then `hotspot restart`.
 - **Moved the folder?** Run `./hotspot.sh install` again from the new location.
 - **Start over**: `hotspot stop && ./hotspot.sh setup --rebuild`.
 - **Remove**: `hotspot stop`, `./hotspot.sh uninstall`, then delete the folder.
