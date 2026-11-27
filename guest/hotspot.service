@@ -1,0 +1,21 @@
+[Unit]
+Description=Wi-Fi hotspot on the USB adapter (script and settings come from the Mac via QEMU fw_cfg)
+After=network-online.target
+Wants=network-online.target
+ConditionPathExists=/sys/firmware/qemu_fw_cfg/by_name/opt/hotspot/run/raw
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+RuntimeDirectory=hotspot
+RuntimeDirectoryMode=0700
+ExecStartPre=/bin/cp /sys/firmware/qemu_fw_cfg/by_name/opt/hotspot/run/raw /run/hotspot/hotspot-run.sh
+ExecStartPre=/bin/cp /sys/firmware/qemu_fw_cfg/by_name/opt/hotspot/conf/raw /run/hotspot/hotspot.conf
+ExecStart=/bin/bash /run/hotspot/hotspot-run.sh
+ExecStopPost=-/usr/sbin/nft delete table inet hotspot
+ExecStopPost=-/usr/sbin/nft delete table ip hotspot_nat
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

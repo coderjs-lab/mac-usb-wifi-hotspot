@@ -1,0 +1,5 @@
+# per-Mac, generated (VM disk ~850 MB, SSH key, logs)
+vm/
+# contains your hotspot password
+hotspot.conf
+.DS_Store
