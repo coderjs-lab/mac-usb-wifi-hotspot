@@ -99,7 +99,7 @@ vm_pid() {
   # QEMU writes its pidfile 0600; when it runs as root (Mac link) we may not be able to read it, so
   # fall back to sudo (cached credentials only) and then to finding the VM by its name.
   p="$(cat "$PIDFILE" 2>/dev/null || sudo -n cat "$PIDFILE" 2>/dev/null || true)"
-  [ -n "$p" ] || p="$(pgrep -f -- '-name hotspot-vm' 2>/dev/null | head -n 1 || true)"
+  [ -n "$p" ] || p="$(pgrep -f -- '^[^ ]*qemu-system-aarch64 -name hotspot-vm' 2>/dev/null | head -n 1 || true)"
   alive "$p" || return 1
   case "$(ps -p "$p" -o comm= 2>/dev/null)" in *qemu*) echo "$p" ;; *) return 1 ;; esac
 }
